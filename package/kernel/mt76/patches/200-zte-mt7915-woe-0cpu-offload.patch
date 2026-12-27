@@ -14,7 +14,7 @@ Stage 3 (0-CPU hardware WOE D-16a/b + D-21 LAN<->Wi-Fi L2 bridge offload):
 - Forces MT_MDP_DCR0_RX_HDR_TRANS_EN=1 (802.3 decap for D-16b fastpath while
   preserving EAPOL 0x888e blacklist punt) and MT_DMA_DCR0_RXD_G5_EN=0 (80B
   RXD) when WOE is active; programs only OEM-verified woeSetTxWrPtrAddr
-  doorbell CSRs (0x300d4428 / 0x300d8438) and enables zte_woe_en=1 by default.
+  doorbell CSRs (0x300d4428 / 0x300d8438); OpenONU ships zte_woe_en=0 (WOE off).
 
 diff --git a/dma.c b/dma.c
 index f5203f39..bed3cc19 100644
@@ -1323,7 +1323,7 @@ index 00000000..bce6f916
 +#include "mac.h"
 +#include "zte_woe.h"
 +
-+static bool zte_woe_en = true;
++static bool zte_woe_en = false;
 +module_param(zte_woe_en, bool, 0644);
 +MODULE_PARM_DESC(zte_woe_en,
 +		 "Enable ZTE ZX279132/ZX279133 0-CPU hardware WOE offload on MT7916 (default=1)");
