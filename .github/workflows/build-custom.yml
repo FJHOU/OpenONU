@@ -112,7 +112,7 @@ jobs:
           echo "=== Verified enabled profiles ==="
           grep '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_.*=y$' .config
           echo "=== Verified requested packages ==="
-          grep -E '^CONFIG_PACKAGE_(smartdns|luci-app-smartdns|msd_lite|luci-app-msd_lite|ddns-go|luci-app-ddns-go|kmod-usb-printer|p910nd|luci-app-p910nd|luci-app-usb-printer|omcproxy)=y$' .config
+          grep -E '^CONFIG_PACKAGE_(smartdns|luci-app-smartdns|msd_lite|luci-app-msd_lite|kmod-usb-printer|p910nd|luci-app-p910nd|luci-app-usb-printer|omcproxy)=y$' .config
           echo "=== i18n (soft, informational) ==="
           grep -E '^CONFIG_PACKAGE_luci-i18n-(smartdns|msd_lite|p910nd|usb-printer)-zh-cn=' .config || echo "(no i18n syms matched)"
 
@@ -218,7 +218,7 @@ jobs:
           echo "=== Verified enabled profiles ==="
           grep '^CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_.*=y$' .config
           echo "=== Verified requested packages ==="
-          grep -E '^CONFIG_PACKAGE_(smartdns|luci-app-smartdns|msd_lite|luci-app-msd_lite|ddns-go|luci-app-ddns-go|kmod-usb-printer|p910nd|luci-app-p910nd|luci-app-usb-printer|omcproxy)=y$' .config
+          grep -E '^CONFIG_PACKAGE_(smartdns|luci-app-smartdns|msd_lite|luci-app-msd_lite|kmod-usb-printer|p910nd|luci-app-p910nd|luci-app-usb-printer|omcproxy)=y$' .config
           echo "=== i18n (soft, informational) ==="
           grep -E '^CONFIG_PACKAGE_luci-i18n-(smartdns|msd_lite|p910nd|usb-printer)-zh-cn=' .config || echo "(no i18n syms matched)"
 
