@@ -75,9 +75,10 @@ jobs:
           assert_cfg 'CONFIG_TARGET_ROOTFS_SQUASHFS=y'
           assert_cfg 'CONFIG_PACKAGE_kmod-zte-npu=y'
           assert_cfg 'CONFIG_PACKAGE_zte-pon-tools=y'
-          assert_cfg 'CONFIG_PACKAGE_dae=y'
 
-          # Requested software set (DDNS-Go intentionally excluded)
+          # Requested software set (DDNS-Go excluded, dae/honk/samba4/tailscale removed)
+          assert_cfg 'CONFIG_PACKAGE_luci-theme-maofan=y'
+          assert_cfg 'CONFIG_PACKAGE_luci-app-maofan=y'
           for p in smartdns luci-app-smartdns msd_lite luci-app-msd_lite kmod-usb-printer p910nd luci-app-p910nd luci-app-usb-printer omcproxy; do
             assert_cfg "CONFIG_PACKAGE_${p}=y"
           done
@@ -97,6 +98,12 @@ jobs:
             echo "ERROR: DDNS-Go still enabled"; exit 1
           fi
           echo "OK: DDNS-Go not in .config"
+
+          echo "=== Removed components must be absent ==="
+          for p in dae honk luci-app-dae luci-app-honk v2ray-geoip v2ray-geosite samba4-server luci-app-samba4 tailscale luci-theme-openonu; do
+            if grep -qE "^CONFIG_PACKAGE_${p}=y$" .config; then echo "ERROR: $p still enabled"; exit 1; fi
+          done
+          echo "OK: removed components absent"
 
       - name: Download source packages
         run: |
