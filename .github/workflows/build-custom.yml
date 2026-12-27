@@ -1,0 +1,302 @@
+name: Build OpenONU Custom (HG5585F CT/CU + ZTE G7615 v1)
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Which targets to build"
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - hg5585f
+          - g7615
+
+concurrency:
+  group: build-custom-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  hg5585f:
+    name: FiberHome HG5585F CT/CU (AN7581, Linux 7.4)
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'hg5585f' }}
+    runs-on: ubuntu-24.04
+    env:
+      DEVS: "fiberhome_hg5585f-ct fiberhome_hg5585f-cu"
+    steps:
+      - name: Free disk space on runner
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install build dependencies (OpenWrt + Clang/LLVM + BTF)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang llvm lld dwarves flex bison g++ gawk gettext git \
+            libncurses-dev libssl-dev libelf-dev libdw-dev libzstd-dev zlib1g-dev \
+            python3-dev python3-setuptools python3-pyelftools swig rsync unzip \
+            wget curl file time xsltproc zstd xz-utils cmake ninja-build pkg-config \
+            cpio bc kmod libgnutls28-dev uuid-dev
+          clang --version
+
+      - name: Update, patch, and install feeds
+        run: |
+          ./scripts/feeds update -a
+          python3 scripts/patch-feeds.py --strict
+          ./scripts/feeds update -i
+          ./scripts/feeds install -a
+          if [ -f feeds/packages/lang/rust/Makefile ]; then
+            sed -i 's/download-ci-llvm=true/download-ci-llvm=if-unchanged/g' feeds/packages/lang/rust/Makefile
+          fi
+
+      - name: Configure AN7581 (HG5585F CT + CU only)
+        run: |
+          # Skip U-Boot ARTIFACTS on AN7581 UBI .itb builds
+          sed -i '/^[[:space:]]*ARTIFACT\//d; /^[[:space:]]*ARTIFACTS[[:space:]]*:=/d' \
+            "target/linux/airoha/image/an7581.mk"
+
+          {
+            echo "CONFIG_TARGET_airoha=y"
+            echo "CONFIG_TARGET_airoha_an7581=y"
+            echo "CONFIG_TARGET_MULTI_PROFILE=y"
+            echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
+            echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
+            echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
+            for dev in $DEVS; do
+              echo "CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_${dev}=y"
+              echo "CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7581_DEVICE_${dev}=\"\""
+            done
+            cat configs/common.config
+          } > .config
+
+          make defconfig
+          # Disable u-boot-* & TFA packages on AN7581 while keeping uboot-envtools intact
+          sed -i -E 's/^(CONFIG_PACKAGE_(u-boot-|uboot-airoha|arm-trusted-firmware|trusted-firmware-a)[^=]*)=.*/# \1 is not set/' .config
+          make defconfig
+
+          assert_cfg() { grep -q "^$1$" .config || { echo "MISSING CONFIG: $1"; grep "${1%%=*}" .config || true; exit 1; }; }
+
+          assert_cfg 'CONFIG_LINUX_7_4=y'
+          assert_cfg 'CONFIG_TARGET_MULTI_PROFILE=y'
+          assert_cfg 'CONFIG_TARGET_PER_DEVICE_ROOTFS=y'
+          assert_cfg 'CONFIG_PACKAGE_dae=y'
+          assert_cfg 'CONFIG_PACKAGE_luci-app-dae=y'
+          assert_cfg 'CONFIG_PACKAGE_luci-app-airoha-npu=y'
+
+          # User-requested software set (kernel independent): fail fast if any is missing
+          for p in smartdns luci-app-smartdns msd_lite luci-app-msd_lite ddns-go luci-app-ddns-go kmod-usb-printer p910nd luci-app-p910nd luci-app-usb-printer omcproxy; do
+            assert_cfg "CONFIG_PACKAGE_${p}=y"
+          done
+
+          for dev in $DEVS; do
+            assert_cfg "CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_${dev}=y"
+          done
+
+          echo "=== Verified enabled profiles ==="
+          grep '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_.*=y$' .config
+          echo "=== Verified requested packages ==="
+          grep -E '^CONFIG_PACKAGE_(smartdns|luci-app-smartdns|msd_lite|luci-app-msd_lite|ddns-go|luci-app-ddns-go|kmod-usb-printer|p910nd|luci-app-p910nd|luci-app-usb-printer|omcproxy)=y$' .config
+          echo "=== i18n (soft, informational) ==="
+          grep -E '^CONFIG_PACKAGE_luci-i18n-(smartdns|msd_lite|ddns-go|p910nd|usb-printer)-zh-cn=' .config || echo "(no i18n syms matched)"
+
+      - name: Download source packages
+        run: |
+          make download -j8 || make download -j1 V=s
+          find dl -size -1024c -exec ls -l {} \;
+
+      - name: Compile firmware (HG5585F CT/CU)
+        run: |
+          env -u CI -u GITHUB_ACTIONS make -j$(nproc) || env -u CI -u GITHUB_ACTIONS make -j1 V=s
+          df -h
+
+      - name: Collect firmware images
+        run: |
+          mkdir -p release_out
+          find "bin/targets/airoha/an7581" -maxdepth 1 -type f -name '*.itb' -exec cp -v {} release_out/ \;
+          ls -lh release_out/
+          test -n "$(ls -A release_out/*fiberhome_hg5585f-ct*.itb 2>/dev/null)"
+          test -n "$(ls -A release_out/*fiberhome_hg5585f-cu*.itb 2>/dev/null)"
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: firmware-hg5585f
+          path: release_out/*
+          retention-days: 14
+
+  g7615:
+    name: ZTE G7615 v1 (ZX279132, Linux 7.4)
+    if: ${{ inputs.targets == 'all' || inputs.targets == 'g7615' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Free disk space on runner
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install build dependencies (OpenWrt + Clang/LLVM/LLD + BTF + FIT tools)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang llvm lld dwarves flex bison g++ gawk gettext git \
+            libncurses-dev libssl-dev libelf-dev libdw-dev libzstd-dev zlib1g-dev \
+            python3-dev python3-setuptools python3-pyelftools swig rsync unzip \
+            wget curl file time xsltproc zstd xz-utils cmake ninja-build pkg-config \
+            cpio bc kmod libgnutls28-dev uuid-dev device-tree-compiler u-boot-tools
+          clang --version
+          ld.lld --version
+
+      - name: Update, patch, and install feeds
+        run: |
+          ./scripts/feeds update -a
+          python3 scripts/patch-feeds.py --strict
+          ./scripts/feeds update -i
+          ./scripts/feeds install -a
+
+      - name: Configure ZTE zx279133 (G7615 only)
+        run: |
+          {
+            echo "CONFIG_TARGET_zte=y"
+            echo "CONFIG_TARGET_zte_zx279133=y"
+            echo "CONFIG_TARGET_MULTI_PROFILE=y"
+            echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
+            echo "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_zte_g7615=y"
+            echo "CONFIG_TARGET_DEVICE_PACKAGES_zte_zx279133_DEVICE_zte_g7615=\"\""
+            cat configs/zte.config
+          } > .config
+
+          make defconfig
+
+          assert_cfg() { grep -q "^$1$" .config || { echo "MISSING CONFIG: $1"; grep "${1%%=*}" .config || true; exit 1; }; }
+
+          assert_cfg 'CONFIG_TARGET_zte_zx279133=y'
+          assert_cfg 'CONFIG_LINUX_7_4=y'
+          assert_cfg 'CONFIG_TARGET_MULTI_PROFILE=y'
+          assert_cfg 'CONFIG_TARGET_PER_DEVICE_ROOTFS=y'
+          assert_cfg 'CONFIG_TARGET_ROOTFS_INITRAMFS=y'
+          assert_cfg 'CONFIG_TARGET_ROOTFS_SQUASHFS=y'
+          assert_cfg 'CONFIG_PACKAGE_kmod-zte-npu=y'
+          assert_cfg 'CONFIG_PACKAGE_zte-pon-tools=y'
+          assert_cfg 'CONFIG_PACKAGE_dae=y'
+
+          # User-requested software set
+          for p in smartdns luci-app-smartdns msd_lite luci-app-msd_lite ddns-go luci-app-ddns-go kmod-usb-printer p910nd luci-app-p910nd luci-app-usb-printer omcproxy; do
+            assert_cfg "CONFIG_PACKAGE_${p}=y"
+          done
+
+          assert_cfg 'CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_zte_g7615=y'
+
+          echo "=== Verified enabled profiles ==="
+          grep '^CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_.*=y$' .config
+          echo "=== Verified requested packages ==="
+          grep -E '^CONFIG_PACKAGE_(smartdns|luci-app-smartdns|msd_lite|luci-app-msd_lite|ddns-go|luci-app-ddns-go|kmod-usb-printer|p910nd|luci-app-p910nd|luci-app-usb-printer|omcproxy)=y$' .config
+          echo "=== i18n (soft, informational) ==="
+          grep -E '^CONFIG_PACKAGE_luci-i18n-(smartdns|msd_lite|ddns-go|p910nd|usb-printer)-zh-cn=' .config || echo "(no i18n syms matched)"
+
+      - name: Download source packages
+        run: |
+          make download -j8 || make download -j1 V=s
+          find dl -size -1024c -exec ls -l {} \;
+
+      - name: Compile firmware (G7615 v1)
+        run: |
+          env -u CI -u GITHUB_ACTIONS make -j$(nproc) || env -u CI -u GITHUB_ACTIONS make -j1 V=s
+          df -h
+
+      - name: Collect firmware images
+        run: |
+          mkdir -p release_out
+          find "bin/targets/zte/zx279133" -maxdepth 1 -type f \
+            \( -name '*zte_g7615-squashfs-sysupgrade.bin' -o -name '*zte_g7615-initramfs.itb' \) \
+            -exec cp -v {} release_out/ \;
+          ls -lh release_out/
+          test -n "$(ls -A release_out/*zte_g7615-squashfs-sysupgrade.bin 2>/dev/null)"
+          test -n "$(ls -A release_out/*zte_g7615-initramfs.itb 2>/dev/null)"
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: firmware-g7615
+          path: release_out/*
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release (HG5585F CT/CU + G7615)
+    needs: [hg5585f, g7615]
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download built firmware
+        uses: actions/download-artifact@v6
+        with:
+          pattern: firmware-*
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release_assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="custom-v$(date -u +%Y%m%d)-r${{ github.run_number }}"
+          TITLE="OpenONU Custom Build (HG5585F CT/CU + G7615 v1) - $(date -u +%Y-%m-%d)"
+          cat << 'NOTES' > release_notes.md
+          ### OpenONU Custom Build: FiberHome HG5585F CT/CU + ZTE G7615 v1
+
+          Only the requested profiles are built; the full fleet runs are separate.
+
+          - **HG5585F CT / CU** (`airoha/an7581`, UBI FIT): `*fiberhome_hg5585f-ct*.itb`, `*fiberhome_hg5585f-cu*.itb` (`sysupgrade.itb` / `recovery.itb`)
+          - **ZTE G7615 v1** (`zte/zx279133`, ZX279132 Syzygy dual-UBI): `*zte_g7615-squashfs-sysupgrade.bin` + `*zte_g7615-initramfs.itb`
+
+          #### Pre-installed software set
+          `smartdns` + `luci-app-smartdns`, `msd_lite` + `luci-app-msd_lite`, `ddns-go` + `luci-app-ddns-go`, `kmod-usb-printer` + `p910nd` + `luci-app-p910nd` + `luci-app-usb-printer`, `omcproxy` (plus the repo's default dae / honk / theme set).
+
+          > **Note**: Back up vendor calibration partitions (`factory` / `bosa` / `ri` / `reservearea` for FiberHome; `parameter tags` / `wlan` / `usercfg` for ZTE) and verify `SHA256SUMS.txt` before flashing. `zte_g7615` requires Syzygy dual-UBI U-Boot before flashing `sysupgrade.bin`. Built from commit `${{ github.sha }}`.
+          NOTES
+          gh release create "$TAG" release_assets/* \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "$TITLE" \
+            --notes-file release_notes.md \
+          || gh release create "$TAG" release_assets/* \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.ref_name }}" \
+            --title "$TITLE" \
+            --notes-file release_notes.md
