@@ -18,6 +18,7 @@ endef
 
 define Package/luci-theme-maofan/install
 	$(CP) ./root/. $(1)/
+	chmod 0755 $(1)/etc/uci-defaults/30-luci-theme-maofan
 	$(INSTALL_DIR) $(1)/www
 	$(CP) ./htdocs/. $(1)/www/
 	$(INSTALL_DIR) $(1)/usr/share/ucode/luci/template
